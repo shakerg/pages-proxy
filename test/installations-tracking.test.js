@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const sqlite3 = require('../utils/sqlite');
 
 process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef';
@@ -166,10 +167,6 @@ test('validates credentials on save, consumes setup links once and preserves enc
     zone_id: '4c18a91971a6076b06ffdd7f469d829c',
     api_token: 's'.repeat(40)
   };
-  const invalid = await request(app).post('/setup/test').send({ ...input, zone_id: '../not-a-zone' });
-  assert.equal(invalid.status, 400);
-  assert.equal(await database.getInstallationConfig(500013), null);
-
   let credentialsAccepted = false;
   const fetchMock = t.mock.method(global, 'fetch', async (url) => ({
     ok: credentialsAccepted,
@@ -178,6 +175,11 @@ test('validates credentials on save, consumes setup links once and preserves enc
       result: url.endsWith('/verify') ? { status: 'active' } : { name: 'example.com' }
     })
   }));
+  const invalid = await request(app).post('/setup/test').send({ ...input, zone_id: '../not-a-zone' });
+  assert.equal(invalid.status, 400);
+  assert.equal(fetchMock.mock.callCount(), 0);
+  assert.equal(await database.getInstallationConfig(500013), null);
+
   const rejected = await request(app).post('/setup/complete').send(input);
   assert.equal(rejected.status, 400);
   assert.equal(await database.getInstallationConfig(500013), null);
@@ -189,6 +191,13 @@ test('validates credentials on save, consumes setup links once and preserves enc
   ]);
   assert.deepEqual(responses.map((response) => response.status).sort(), [200, 403]);
   assert.ok(fetchMock.mock.callCount() >= 3);
+  const requests = fetchMock.mock.calls.map(({ arguments: args }) => args);
+  assert.deepEqual(new Set(requests.map(([url]) => url)), new Set([
+    'https://api.cloudflare.com/client/v4/user/tokens/verify',
+    `https://api.cloudflare.com/client/v4/zones/${input.zone_id}`,
+    `https://api.cloudflare.com/client/v4/zones/${input.zone_id}/dns_records?per_page=1`
+  ]));
+  assert.ok(requests.every(([, options]) => options.redirect === 'error'));
   const replay = await request(app).post('/setup/complete').send(input);
   assert.equal(replay.status, 403);
   const config = await database.getInstallationConfig(500013);
@@ -202,6 +211,39 @@ test('validates credentials on save, consumes setup links once and preserves enc
       resolve();
     });
   });
+});
+
+test('does not follow redirects when checking Cloudflare credentials', async (t) => {
+  const url = await issueSetupLink(500015);
+  let redirectedRequests = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: '/destination' }).end();
+    } else {
+      redirectedRequests++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, result: { status: 'active', name: 'example.com' } }));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+
+  const realFetch = global.fetch;
+  t.mock.method(global, 'fetch', (_url, options) =>
+    realFetch(`http://127.0.0.1:${server.address().port}/redirect`, options)
+  );
+  const response = await request(app).post('/setup/test').send({
+    installation_id: '500015',
+    setup_token: url.searchParams.get('setup_token'),
+    zone_id: '4c18a91971a6076b06ffdd7f469d829c',
+    api_token: 't'.repeat(40)
+  });
+
+  assert.equal(response.status, 500);
+  assert.equal(redirectedRequests, 0);
 });
 
 test('requires header-only administrator access for diagnostic writes and issuing setup links', async () => {

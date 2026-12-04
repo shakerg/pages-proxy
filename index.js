@@ -273,9 +273,9 @@ app.get('/setup', setupPageLimiter, requireSetupAccess, async (req, res) => {
       console.error('Error tracking setup page view:', trackingError);
     }
     
-    // Replace template variables (safe: validated as numeric above)
+    // Replace template variables
     html = html.replace(/{{INSTALLATION_ID}}/g, installationId);
-    html = html.replace(/{{SETUP_TOKEN}}/g, req.query.setup_token);
+    html = html.replace(/{{SETUP_TOKEN}}/g, validator.escape(req.query.setup_token));
     
     res.setHeader('Content-Type', 'text/html');
     res.send(html);
@@ -299,17 +299,21 @@ function validateSetupCredentials({ zone_id, api_token, email }) {
 }
 
 async function verifySetupCredentials({ zone_id, api_token }) {
-  // Only a validated zone ID is interpolated into this fixed API origin.
+  if (typeof zone_id !== 'string' || !/^[a-f0-9]{32}$/i.test(zone_id)) {
+    throw new Error('Invalid zone_id format');
+  }
+  const zoneId = encodeURIComponent(zone_id);
   const base = 'https://api.cloudflare.com/client/v4';
   const checks = [
     [`${base}/user/tokens/verify`, 'Invalid API token'],
-    [`${base}/zones/${zone_id}`, 'Cannot access zone'],
-    [`${base}/zones/${zone_id}/dns_records?per_page=1`, 'Insufficient DNS permissions']
+    [`${base}/zones/${zoneId}`, 'Cannot access zone'],
+    [`${base}/zones/${zoneId}/dns_records?per_page=1`, 'Insufficient DNS permissions']
   ];
   const results = [];
   for (const [url, error] of checks) {
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${api_token}`, 'Content-Type': 'application/json' },
+      redirect: 'error',
       signal: AbortSignal.timeout(10000)
     });
     const data = await response.json();
