@@ -1,183 +1,103 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Pages Proxy Admin Dashboard</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Operations · Pages Proxy</title>
   <style>
-    :root {
-      --bg: #f4efe6;
-      --surface: rgba(255, 252, 246, 0.92);
-      --surface-strong: #fffaf0;
-      --text: #1f1c17;
-      --muted: #6a6154;
-      --accent: #b5542f;
-      --accent-soft: rgba(181, 84, 47, 0.12);
-      --border: rgba(31, 28, 23, 0.12);
-      --shadow: 0 24px 60px rgba(92, 57, 34, 0.12);
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    body {
-      margin: 0;
-      font-family: Georgia, "Iowan Old Style", serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(181, 84, 47, 0.22), transparent 36%),
-        radial-gradient(circle at top right, rgba(88, 125, 91, 0.16), transparent 28%),
-        linear-gradient(180deg, #f7f1e8 0%, var(--bg) 100%);
-      min-height: 100vh;
-      padding: 40px 20px;
-    }
-
-    .shell {
-      max-width: 1300px;
-      margin: 0 auto;
-      background: var(--surface);
-      backdrop-filter: blur(12px);
-      border: 1px solid var(--border);
-      border-radius: 24px;
-      box-shadow: var(--shadow);
-      overflow: hidden;
-    }
-
-    .hero {
-      padding: 36px;
-      border-bottom: 1px solid var(--border);
-      background: linear-gradient(135deg, rgba(255,255,255,0.82), rgba(255,244,230,0.92));
-    }
-
-    h1 {
-      margin: 0 0 10px;
-      font-size: clamp(2rem, 5vw, 3.6rem);
-      line-height: 0.96;
-      letter-spacing: -0.04em;
-    }
-
-    .subtitle {
-      margin: 0;
-      color: var(--muted);
-      font-size: 1rem;
-    }
-
-    .summary-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 14px;
-      padding: 24px 36px;
-      background: rgba(255,255,255,0.35);
-    }
-
-    .summary-card {
-      padding: 16px;
-      border-radius: 18px;
-      border: 1px solid var(--border);
-      background: var(--surface-strong);
-    }
-
-    .summary-label {
-      display: block;
-      font-size: 0.85rem;
-      color: var(--muted);
-      margin-bottom: 6px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-
-    .summary-value {
-      font-size: 1.8rem;
-      color: var(--accent);
-    }
-
-    .table-wrap {
-      overflow-x: auto;
-      padding: 0 24px 24px;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      min-width: 1050px;
-    }
-
-    th,
-    td {
-      padding: 14px 12px;
-      border-bottom: 1px solid var(--border);
-      text-align: left;
-      vertical-align: top;
-    }
-
-    th {
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--muted);
-      background: rgba(255,255,255,0.52);
-      position: sticky;
-      top: 0;
-    }
-
-    tbody tr:hover {
-      background: var(--accent-soft);
-    }
-
-    a {
-      color: var(--accent);
-      text-decoration: none;
-    }
-
-    a:hover {
-      text-decoration: underline;
-    }
-
-    @media (max-width: 720px) {
-      .hero,
-      .summary-grid,
-      .table-wrap {
-        padding-left: 18px;
-        padding-right: 18px;
-      }
-
-      body {
-        padding: 18px 12px;
-      }
-    }
+    :root { color-scheme: dark; --bg:#0b111b; --panel:#121c2a; --panel2:#172436; --line:#2a3a4d; --text:#edf3fa; --muted:#a9bacd; --blue:#79b9ff; --green:#77dbb5; --amber:#f6cb80; --red:#ff9c9b; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    .layout { max-width:1480px; margin:auto; padding:24px clamp(16px,3vw,48px) 72px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:20px; border-bottom:1px solid var(--line); padding-bottom:22px; }
+    .brand { display:flex; align-items:center; gap:12px; color:var(--text); text-decoration:none; font-weight:750; letter-spacing:.01em; }
+    .mark { display:grid; place-items:center; width:35px; height:35px; border-radius:10px; background:#294e76; color:#d5ebff; font-weight:800; }
+    .eyebrow, .label { text-transform:uppercase; font-size:11px; font-weight:750; letter-spacing:.12em; color:var(--muted); }
+    .eyebrow { margin:0 0 8px; color:var(--blue); }
+    h1 { font-size:clamp(28px,4vw,42px); letter-spacing:-.035em; line-height:1.13; margin:0 0 10px; }
+    h2 { font-size:19px; margin:0; letter-spacing:-.015em; }
+    p { margin:0; }
+    .intro { padding:38px 0 26px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:end; gap:18px; }
+    .muted, small { color:var(--muted); }
+    .meta { font-size:13px; color:var(--muted); }
+    .pill { border:1px solid #335c50; background:#18372f; color:var(--green); border-radius:100px; padding:7px 12px; font-size:12px; font-weight:750; white-space:nowrap; }
+    .note { border:1px solid #4d513f; border-left:3px solid var(--amber); border-radius:10px; background:#27291f; padding:14px 18px; color:#eee0c6; margin-bottom:24px; }
+    .note strong { color:var(--amber); }
+    .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+    .summary-card, .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; }
+    .summary-card { padding:20px 22px; min-height:130px; display:flex; flex-direction:column; }
+    .summary-value { display:block; font-size:34px; font-weight:730; line-height:1.25; letter-spacing:-.035em; font-variant-numeric:tabular-nums; margin-top:7px; }
+    .summary-detail { color:var(--muted); font-size:12px; margin-top:auto; }
+    .section-heading { display:flex; flex-wrap:wrap; align-items:end; justify-content:space-between; gap:10px; margin:32px 0 13px; }
+    .section-heading p { font-size:13px; color:var(--muted); }
+    .signals { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+    .signal { padding:19px 21px; }
+    .signal strong { display:block; font-size:17px; margin:7px 0; }
+    .signal p { font-size:13px; color:var(--muted); }
+    .dot { display:inline-block; width:9px; height:9px; background:var(--green); border-radius:50%; margin-right:6px; }
+    .unknown .dot { background:var(--amber); }
+    .controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    input, select { background:#0e1928; color:var(--text); border:1px solid #3b5068; border-radius:8px; font:inherit; padding:9px 12px; min-height:40px; }
+    input { width:min(270px,100%); }
+    input:focus, select:focus { outline:2px solid var(--blue); outline-offset:2px; }
+    .table-panel { overflow:auto; }
+    table { border-collapse:collapse; width:100%; min-width:900px; }
+    th,td { text-align:left; padding:14px 18px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.09em; background:var(--panel2); white-space:nowrap; }
+    tbody tr:hover { background:#1b2b3d; }
+    tbody tr:last-child td { border-bottom:0; }
+    td { font-size:13px; font-variant-numeric:tabular-nums; }
+    td strong { font-size:14px; overflow-wrap:anywhere; }
+    td small { display:block; font-size:11px; margin-top:3px; }
+    .badge { display:inline-block; border-radius:100px; padding:3px 9px; font-weight:700; font-size:12px; white-space:nowrap; }
+    .badge.good { background:#183b35; color:var(--green); }
+    .badge.warn { background:#403527; color:var(--amber); }
+    .badge.bad { background:#452b32; color:var(--red); }
+    .empty { color:var(--muted); padding:22px; }
+    .foot { color:var(--muted); font-size:12px; padding-top:22px; }
+    @media(max-width:850px) { .grid,.signals { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    @media(max-width:560px) { .layout { padding:16px 14px 40px; } .grid,.signals { grid-template-columns:1fr; } .summary-card { min-height:105px; } .intro { padding-top:28px; } }
   </style>
 </head>
 <body>
-  <main class="shell">
-    <section class="hero">
-      <h1>Pages Proxy Installation State</h1>
-      <p class="subtitle">Generated {{GENERATED_AT}}</p>
-    </section>
-    <section class="summary-grid">
-      {{SUMMARY_CARDS}}
-    </section>
-    <section class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Installation ID</th>
-            <th>Account</th>
-            <th>Account Type</th>
-            <th>Lifecycle</th>
-            <th>Config</th>
-            <th>Repo Selection</th>
-            <th>Setup Completed</th>
-            <th>Last Setup View</th>
-            <th>Last Webhook</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{INSTALLATION_ROWS}}
-        </tbody>
-      </table>
-    </section>
-  </main>
+  <div class="layout">
+    <header><span class="brand"><span class="mark" aria-hidden="true">P</span> Pages Proxy <span class="muted">/ Operations</span></span><span class="meta">Admin · read-only view</span></header>
+    <main>
+      <div class="intro"><div><p class="eyebrow">Hosted service / operations</p><h1>Installation overview</h1><p class="muted">Local records, onboarding progress, and webhook activity.</p></div><div><span class="pill">● Database query succeeded</span><p class="meta" style="margin-top:8px">Snapshot {{GENERATED_AT}}</p></div></div>
+      <div class="note"><strong>Scope of this view:</strong> Counts come from the local database, not a live GitHub installation inventory. Pages URL and DNS row counts are not attributable to individual installations in this schema. “Configured” means credentials are stored, not that Cloudflare DNS or a customer Pages site was tested. A quiet webhook does not imply failure. Runtime, public ingress, GitHub API, and Cloudflare API health are <strong>not measured here</strong>.</div>
+      <section aria-label="Installation summary" class="grid">{{SUMMARY_CARDS}}</section>
+      <div class="section-heading"><div><h2>Signal coverage</h2><p>What this request verifies—and what needs a separate probe.</p></div></div>
+      <section class="signals" aria-label="Operational signals">
+        <article class="panel signal"><span class="label">Local database</span><strong><span class="dot"></span>Responding</strong><p>Installation query completed for this page. Not a database integrity check.</p></article>
+        <article class="panel signal unknown"><span class="label">GitHub App / webhooks</span><strong><span class="dot"></span>Not probed</strong><p>Last recorded event: {{LATEST_WEBHOOK}}. This does not confirm delivery or current installation state.</p></article>
+        <article class="panel signal unknown"><span class="label">Public route / Cloudflare</span><strong><span class="dot"></span>Not probed</strong><p>No external availability, token, zone, or DNS checks are performed by this dashboard.</p></article>
+      </section>
+      <div class="section-heading"><div><h2>Installations</h2><p>Recorded locally. Setup dates and event dates are distinct signals.</p></div><div class="controls"><label class="muted" for="find">Find</label><input id="find" type="search" placeholder="Account or installation ID"><label class="muted" for="state">Status</label><select id="state"><option value="all">All</option><option value="good">Configured</option><option value="warn">Needs attention</option><option value="bad">Suspended</option></select></div></div>
+      <div class="panel table-panel"><table><thead><tr><th>Account / ID</th><th>Local state</th><th>Repo selection</th><th>Setup complete</th><th>Last webhook</th><th>Setup viewed</th><th>Record updated</th></tr></thead><tbody id="rows">{{INSTALLATION_ROWS}}</tbody></table></div>
+      <p class="foot" id="row-count" role="status" aria-live="polite">This is a point-in-time view. Refresh the page for a new database snapshot. Setup links require a separately issued one-time token; no unrestricted setup links are shown.</p>
+    </main>
+  </div>
+  <script nonce="{{SCRIPT_NONCE}}">
+    (() => {
+      const search = document.getElementById('find');
+      const state = document.getElementById('state');
+      const rows = [...document.querySelectorAll('#rows tr[data-status]')];
+      const counter = document.getElementById('row-count');
+      function filter() {
+        const term = search.value.trim().toLocaleLowerCase();
+        let shown = 0;
+        for (const row of rows) {
+          const match = row.dataset.search.toLocaleLowerCase().includes(term) && (state.value === 'all' || row.dataset.status === state.value);
+          row.hidden = !match;
+          if (match) shown++;
+        }
+        counter.textContent = `${shown} of ${rows.length} local records shown · Snapshot only; refresh for current data. No setup links are exposed.`;
+      }
+      search.addEventListener('input', filter);
+      state.addEventListener('change', filter);
+      filter();
+    })();
+  </script>
 </body>
 </html>

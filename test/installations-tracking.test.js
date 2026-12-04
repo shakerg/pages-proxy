@@ -421,6 +421,32 @@ test('stores encrypted credentials and exposes them only through getInstallation
   assert.ok(config.setup_completed_at);
 });
 
+test('dashboard renders truthful local status without exposing stored credentials or unrestricted setup links', async () => {
+  await database.upsertInstallationRecord({
+    installation_id: 500031,
+    account_login: '<script>alert(1)</script>',
+    account_type: 'Organization',
+    repository_selection: 'selected',
+    last_webhook_at: new Date().toISOString()
+  });
+  const response = await request(app).get('/admin/dashboard').set('x-admin-api-key', process.env.ADMIN_API_KEY);
+  assert.equal(response.status, 200);
+  assert.match(response.text, /Installation overview/);
+  assert.match(response.text, /Recent webhooks/);
+  assert.match(response.text, /Pages URLs/);
+  assert.match(response.text, /Custom domains/);
+  assert.match(response.text, /Not probed/);
+  assert.match(response.text, /Database query succeeded/);
+  assert.match(response.text, /&lt;script&gt;alert\(1\)&lt;&#x2F;script&gt;/);
+  assert.doesNotMatch(response.text, /<script>alert\(1\)<\/script>/);
+  assert.doesNotMatch(response.text, /test-token-value-1234567890abcdefghijkl|ops@example.com|setup\?installation_id=/);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.equal(response.headers['referrer-policy'], 'no-referrer');
+  assert.match(response.headers['content-security-policy'], /script-src 'nonce-[A-Za-z0-9+/=]+'/);
+  assert.ok(!response.text.includes('{{'));
+  assert.equal((await request(app).get('/admin/dashboard')).status, 401);
+});
+
 test.after(() => {
   try {
     fs.rmSync(process.env.DB_PATH, { force: true });
