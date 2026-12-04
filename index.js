@@ -84,9 +84,18 @@ async function buildAdminInstallationsResponse() {
     by_lifecycle_status: {}
   });
 
+  const now = Date.now();
+  summary.active_configured = installations.filter((row) => row.lifecycle_status === 'active' && row.config_status === 'configured').length;
+  summary.recent_webhooks_24h = installations.filter((row) => row.last_webhook_at &&
+    Number.isFinite(Date.parse(row.last_webhook_at)) &&
+    now - Date.parse(row.last_webhook_at) >= 0 && now - Date.parse(row.last_webhook_at) <= 24 * 60 * 60 * 1000).length;
+  summary.latest_webhook_at = installations.map((row) => row.last_webhook_at)
+    .filter((value) => value && Number.isFinite(Date.parse(value)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0] || null;
+
   return {
-    generated_at: new Date().toISOString(),
-    summary,
+    generated_at: new Date(now).toISOString(),
+    summary: { ...summary, ...await database.getDashboardCounts() },
     installations: installations.map((installation) => ({
       ...installation,
       has_configuration: installation.config_status === 'configured',
@@ -110,51 +119,47 @@ function formatTimestamp(value) {
 
 function renderSummaryCards(summary) {
   const cards = [
-    ['Tracked installations', String(summary.total)],
-    ['Pending setup', String(summary.pending_setup)],
-    ['Configured', String(summary.by_config_status.configured || 0)],
-    ['Setup viewed', String(summary.by_config_status.setup_viewed || 0)],
-    ['Pending', String(summary.by_config_status.pending || 0)],
-    ['Active', String(summary.by_lifecycle_status.active || 0)],
-    ['Suspended', String(summary.by_lifecycle_status.suspended || 0)],
-    ['Deleted', String(summary.by_lifecycle_status.deleted || 0)]
+    ['Tracked', summary.total, 'Local installation records'],
+    ['Configured', summary.active_configured, 'Active with stored configuration; not a Cloudflare test'],
+    ['Needs setup', summary.pending_setup, 'Active without stored configuration'],
+    ['Setup viewed', summary.by_config_status.setup_viewed || 0, 'Viewed but not completed'],
+    ['Recent webhooks', summary.recent_webhooks_24h, 'Records with an event in the last 24 hours; no event is not a failure'],
+    ['Suspended', summary.by_lifecycle_status.suspended || 0, 'Locally recorded GitHub suspension'],
+    ['Pages URLs', summary.pages_urls, 'Saved repository Pages URLs; not a live site probe'],
+    ['Custom domains', summary.custom_domains, 'Saved domains; DNS and reachability not verified'],
+    ['DNS rows', summary.recorded_dns_rows, 'Locally recorded Cloudflare entries; not live DNS']
   ];
-
-  return cards.map(([label, value]) => `
+  return cards.map(([label, value, detail]) => `
     <article class="summary-card">
       <span class="summary-label">${validator.escape(label)}</span>
-      <strong class="summary-value">${validator.escape(value)}</strong>
+      <strong class="summary-value">${validator.escape(String(value))}</strong>
+      <span class="summary-detail">${validator.escape(detail)}</span>
     </article>
   `).join('');
 }
 
 function renderInstallationRows(installations) {
   if (installations.length === 0) {
-    return '<tr><td colspan="10">No installation records tracked yet.</td></tr>';
+    return '<tr><td colspan="7" class="empty">No installation records. Check webhook delivery and the database.</td></tr>';
   }
-
   return installations.map((installation) => {
-    const account = installation.account_login ? validator.escape(installation.account_login) : '&mdash;';
-    const accountType = installation.account_type ? validator.escape(installation.account_type) : '&mdash;';
-    const lifecycleStatus = validator.escape(installation.lifecycle_status || 'unknown');
-    const configStatus = validator.escape(installation.config_status || 'unknown');
-    const repositorySelection = installation.repository_selection ? validator.escape(installation.repository_selection) : '&mdash;';
-    const setupLink = `<a href="${validator.escape(installation.setup_url)}">setup</a>`;
-
-    return `
-      <tr>
-        <td>${validator.escape(String(installation.installation_id))}</td>
-        <td>${account}</td>
-        <td>${accountType}</td>
-        <td>${lifecycleStatus}</td>
-        <td>${configStatus}</td>
-        <td>${repositorySelection}</td>
-        <td>${formatTimestamp(installation.setup_completed_at)}</td>
-        <td>${formatTimestamp(installation.last_setup_viewed_at)}</td>
-        <td>${formatTimestamp(installation.last_webhook_at)}</td>
-        <td>${setupLink}</td>
-      </tr>
-    `;
+    const lifecycle = installation.lifecycle_status || 'unknown';
+    const config = installation.config_status || 'unknown';
+    const state = lifecycle === 'suspended' ? 'Suspended' : lifecycle !== 'active' ? 'Review lifecycle' :
+      config === 'configured' ? 'Configured' : config === 'setup_viewed' ? 'Setup viewed' : 'Needs setup';
+    const tone = state === 'Configured' ? 'good' : state === 'Suspended' ? 'bad' : 'warn';
+    const account = installation.account_login ? validator.escape(installation.account_login) : 'Unknown account';
+    const id = validator.escape(String(installation.installation_id));
+    const selection = installation.repository_selection ? validator.escape(installation.repository_selection) : 'unknown';
+    return `<tr data-status="${tone}" data-search="${validator.escape(`${installation.account_login || ''} ${installation.installation_id}`)}">
+      <td><strong>${account}</strong><small>${validator.escape(installation.account_type || 'unknown type')} · #${id}</small></td>
+      <td><span class="badge ${tone}">${state}</span><small>${validator.escape(lifecycle)} / ${validator.escape(config)}</small></td>
+      <td>${selection}<small>Last reported</small></td>
+      <td>${formatTimestamp(installation.setup_completed_at)}</td>
+      <td>${formatTimestamp(installation.last_webhook_at)}</td>
+      <td>${formatTimestamp(installation.last_setup_viewed_at)}</td>
+      <td>${formatTimestamp(installation.updated_at)}</td>
+    </tr>`;
   }).join('');
 }
 
@@ -443,10 +448,17 @@ app.get('/admin/dashboard', requireAdminAccess, adminDashboardLimiter, async (re
     const htmlPath = path.join(__dirname, 'views', 'admin-installations.html');
     let html = fs.readFileSync(htmlPath, 'utf8');
 
+    const scriptNonce = crypto.randomBytes(16).toString('base64');
+    html = html.replace('{{SCRIPT_NONCE}}', scriptNonce);
     html = html.replace('{{GENERATED_AT}}', validator.escape(new Date(payload.generated_at).toLocaleString()));
     html = html.replace('{{SUMMARY_CARDS}}', renderSummaryCards(payload.summary));
+    html = html.replace('{{LATEST_WEBHOOK}}', formatTimestamp(payload.summary.latest_webhook_at));
     html = html.replace('{{INSTALLATION_ROWS}}', renderInstallationRows(payload.installations));
 
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${scriptNonce}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
     res.setHeader('Content-Type', 'text/html');
     res.send(html);
   } catch (error) {

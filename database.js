@@ -918,6 +918,16 @@ async function getInstallationConfig(installationId) {
   return record;
 }
 
+async function getDashboardCounts() {
+  await installationsSchemaReady;
+  const rows = await getAllRows(`
+    SELECT (SELECT COUNT(*) FROM pages_urls) AS pages_urls,
+           (SELECT COUNT(*) FROM pages_urls WHERE custom_domain IS NOT NULL AND custom_domain <> '') AS custom_domains,
+           (SELECT COUNT(*) FROM cloudflare_records) AS recorded_dns_rows
+  `);
+  return rows[0];
+}
+
 async function listInstallationRecords() {
   await installationsSchemaReady;
   const rows = await getAllRows(`
@@ -1037,6 +1047,7 @@ module.exports = {
   deleteInstallationRecord,
   getInstallationRecord,
   listInstallationRecords,
+  getDashboardCounts,
   storeInstallationConfig,
   getInstallationConfig,
   updateInstallationConfig
