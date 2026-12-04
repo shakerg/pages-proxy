@@ -56,7 +56,7 @@ function requireAdminAccess(req, res, next) {
     return res.status(404).send('Not found');
   }
 
-  const queryKey = typeof req.query.key === 'string' ? req.query.key : '';
+  const queryKey = req.method === 'GET' && typeof req.query.key === 'string' ? req.query.key : '';
   const providedKey = req.get('x-admin-api-key') || queryKey || '';
   if (!safeEqual(providedKey, configuredAdminKey)) {
     return res.status(401).send('Unauthorized');
@@ -203,9 +203,35 @@ const setupCompleteLimiter = rateLimit({
 
 function getInstallationId(query) {
   const installationId = query.installation_id;
-  return typeof installationId === 'string' && /^\d+$/.test(installationId)
+  return typeof installationId === 'string' && /^\d+$/.test(installationId) &&
+    Number.isSafeInteger(Number(installationId)) && Number(installationId) > 0
     ? installationId
     : null;
+}
+
+async function requireSetupAccess(req, res, next) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  const input = (req.method === 'GET' ? req.query : req.body) || {};
+  const installationId = getInstallationId(input);
+  const token = input.setup_token;
+  if (!installationId || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) {
+    return res.status(403).send('A valid setup link from the service operator is required.');
+  }
+  try {
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const link = await database.getSetupLink(tokenHash, Number(installationId));
+    if (!link) {
+      return res.status(403).send('Setup link is invalid, expired, or already used. Request a new link from the service operator.');
+    }
+    res.locals.setupTokenHash = tokenHash;
+    res.locals.installationId = link.installation_id;
+    next();
+  } catch (error) {
+    console.error('Error authorizing setup:', error);
+    res.status(500).send('Unable to authorize setup. Please try again.');
+  }
 }
 
 function redirectInstallationToSetup(req, res, next) {
@@ -226,7 +252,7 @@ function redirectInstallationToSetup(req, res, next) {
 app.get(['/install', '/'], redirectInstallationToSetup);
 
 // Setup UI endpoints
-app.get('/setup', setupPageLimiter, async (req, res) => {
+app.get('/setup', setupPageLimiter, requireSetupAccess, async (req, res) => {
   try {
     const installationId = getInstallationId(req.query);
     
@@ -249,6 +275,7 @@ app.get('/setup', setupPageLimiter, async (req, res) => {
     
     // Replace template variables (safe: validated as numeric above)
     html = html.replace(/{{INSTALLATION_ID}}/g, installationId);
+    html = html.replace(/{{SETUP_TOKEN}}/g, req.query.setup_token);
     
     res.setHeader('Content-Type', 'text/html');
     res.send(html);
@@ -258,114 +285,58 @@ app.get('/setup', setupPageLimiter, async (req, res) => {
   }
 });
 
-app.post('/setup/test', setupTestLimiter, async (req, res) => {
+function validateSetupCredentials({ zone_id, api_token, email }) {
+  if (typeof zone_id !== 'string' || !/^[a-f0-9]{32}$/i.test(zone_id)) {
+    return 'Invalid zone_id format: must be a 32-character hexadecimal string';
+  }
+  if (typeof api_token !== 'string' || !/^[A-Za-z0-9_-]{40,256}$/.test(api_token)) {
+    return 'Invalid api_token format';
+  }
+  if (email && (typeof email !== 'string' || !validator.isEmail(email))) {
+    return 'Invalid email address';
+  }
+  return null;
+}
+
+async function verifySetupCredentials({ zone_id, api_token }) {
+  // Only a validated zone ID is interpolated into this fixed API origin.
+  const base = 'https://api.cloudflare.com/client/v4';
+  const checks = [
+    [`${base}/user/tokens/verify`, 'Invalid API token'],
+    [`${base}/zones/${zone_id}`, 'Cannot access zone'],
+    [`${base}/zones/${zone_id}/dns_records?per_page=1`, 'Insufficient DNS permissions']
+  ];
+  const results = [];
+  for (const [url, error] of checks) {
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${api_token}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    const data = await response.json();
+    if (!response.ok || data.success !== true) {
+      return { success: false, error };
+    }
+    results.push(data);
+  }
+  if (results[0].result.status !== 'active') {
+    return { success: false, error: 'API token is not active' };
+  }
+  return {
+    success: true,
+    message: 'Credentials verified successfully',
+    zone_name: results[1].result.name,
+    token_status: results[0].result.status
+  };
+}
+
+app.post('/setup/test', requireSetupAccess, setupTestLimiter, async (req, res) => {
   try {
-    const { zone_id, api_token, email } = req.body;
-    
-    if (!zone_id || !api_token) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'Missing required fields: zone_id or api_token' 
-      });
+    const validationError = validateSetupCredentials(req.body);
+    if (validationError) {
+      return res.status(400).json({ success: false, error: validationError });
     }
-    
-    // SSRF Protection: Validate zone_id is a valid Cloudflare zone ID format
-    // Cloudflare zone IDs are 32-character hexadecimal strings (not UUIDs)
-    if (!/^[a-f0-9]{32}$/i.test(zone_id)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid zone_id format: must be a 32-character hexadecimal string'
-      });
-    }
-    
-    // Additional SSRF protection: Validate API token format (should be alphanumeric + some special chars)
-    if (!/^[A-Za-z0-9_-]{40,}$/.test(api_token)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid api_token format'
-      });
-    }
-    
-    console.log(`Testing Cloudflare credentials for zone ${zone_id}...`);
-    
-    // SSRF Protection: Hardcode Cloudflare API base URL to prevent URL manipulation
-    const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
-    
-    // Test 1: Verify the API token is valid
-    const verifyResponse = await fetch(`${CLOUDFLARE_API_BASE}/user/tokens/verify`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${api_token}`,
-        'Content-Type': 'application/json'
-      }
-    });
-    
-    if (!verifyResponse.ok) {
-      const errorData = await verifyResponse.json();
-      console.error('Token verification failed:', errorData);
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid API token',
-        details: errorData.errors || 'Token verification failed'
-      });
-    }
-    
-    const verifyData = await verifyResponse.json();
-    console.log('Token verified:', verifyData.result.status);
-    
-    // Test 2: Verify the zone exists and is accessible
-    // SSRF Protection: Use template literal with validated zone_id only
-    const zoneResponse = await fetch(`${CLOUDFLARE_API_BASE}/zones/${zone_id}`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${api_token}`,
-        'Content-Type': 'application/json'
-      }
-    });
-    
-    if (!zoneResponse.ok) {
-      const errorData = await zoneResponse.json();
-      console.error('Zone access failed:', errorData);
-      return res.status(400).json({
-        success: false,
-        error: 'Cannot access zone',
-        details: errorData.errors || 'Zone not found or insufficient permissions'
-      });
-    }
-    
-    const zoneData = await zoneResponse.json();
-    const zoneName = zoneData.result.name;
-    console.log(`Zone verified: ${zoneName}`);
-    
-    // Test 3: Verify DNS permissions by listing DNS records (read permission)
-    // SSRF Protection: Use base URL constant with validated zone_id
-    const dnsResponse = await fetch(`${CLOUDFLARE_API_BASE}/zones/${zone_id}/dns_records?per_page=1`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${api_token}`,
-        'Content-Type': 'application/json'
-      }
-    });
-    
-    if (!dnsResponse.ok) {
-      const errorData = await dnsResponse.json();
-      console.error('DNS read permission check failed:', errorData);
-      return res.status(400).json({
-        success: false,
-        error: 'Insufficient DNS permissions',
-        details: 'Token does not have DNS read/write permissions for this zone'
-      });
-    }
-    
-    console.log('✅ All credential tests passed');
-    
-    res.json({
-      success: true,
-      message: 'Credentials verified successfully',
-      zone_name: zoneName,
-      token_status: verifyData.result.status
-    });
-    
+    const result = await verifySetupCredentials(req.body);
+    res.status(result.success ? 200 : 400).json(result);
   } catch (error) {
     console.error('Error testing credentials:', error);
     res.status(500).json({
@@ -376,20 +347,24 @@ app.post('/setup/test', setupTestLimiter, async (req, res) => {
   }
 });
 
-app.post('/setup/complete', setupCompleteLimiter, async (req, res) => {
+app.post('/setup/complete', requireSetupAccess, setupCompleteLimiter, async (req, res) => {
   try {
-    const { installation_id, zone_id, api_token, email } = req.body;
-    
-    if (!installation_id || !zone_id || !api_token) {
-      return res.status(400).send('Missing required fields: installation_id, zone_id, or api_token');
+    const { zone_id, api_token, email } = req.body;
+    const validationError = validateSetupCredentials(req.body);
+    if (validationError) {
+      return res.status(400).send(validationError);
     }
-    
-    // Format string protection: validate installation_id is numeric before logging
-    const numericInstallationId = parseInt(installation_id);
-    if (isNaN(numericInstallationId)) {
-      return res.status(400).send('Invalid installation_id: must be a number');
+    const verification = await verifySetupCredentials(req.body);
+    if (!verification.success) {
+      return res.status(400).send(verification.error);
     }
-    
+    const numericInstallationId = res.locals.installationId;
+    // Atomically consume before writing, so concurrent submissions cannot replay
+    // a link. A storage failure requires the operator to issue a fresh link.
+    const consumed = await database.consumeSetupLink(res.locals.setupTokenHash, numericInstallationId);
+    if (!consumed) {
+      return res.status(403).send('Setup link is invalid, expired, or already used.');
+    }
     console.log(`Storing configuration for installation ${numericInstallationId}`);
     
     await database.storeInstallationConfig(
@@ -431,20 +406,42 @@ app.get('/admin/installations', requireAdminAccess, async (req, res) => {
   }
 });
 
+app.post('/admin/setup-links', requireAdminAccess, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const installationId = getInstallationId({
+      installation_id: String(req.body?.installation_id || '')
+    });
+    if (!installationId) {
+      return res.status(400).json({ error: 'Invalid installation_id' });
+    }
+    const installation = await database.getInstallationRecord(Number(installationId));
+    if (!installation || installation.lifecycle_status !== 'active') {
+      return res.status(404).json({ error: 'Active installation not found' });
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    await database.createSetupLink(tokenHash, Number(installationId), expiresAt);
+    res.status(201).json({
+      setup_url: `/setup?${new URLSearchParams({ installation_id: installationId, setup_token: token })}`,
+      expires_at: new Date(expiresAt).toISOString()
+    });
+  } catch (error) {
+    console.error('Error issuing setup link:', error);
+    res.status(500).json({ error: 'Failed to issue setup link' });
+  }
+});
+
 app.get('/admin/dashboard', requireAdminAccess, adminDashboardLimiter, async (req, res) => {
   try {
     const payload = await buildAdminInstallationsResponse();
     const htmlPath = path.join(__dirname, 'views', 'admin-installations.html');
     let html = fs.readFileSync(htmlPath, 'utf8');
 
-    const installations = payload.installations.map((installation) => ({
-      ...installation,
-      setup_url: `${installation.setup_url}&key=${encodeURIComponent(String(req.query.key || ''))}`
-    }));
-
     html = html.replace('{{GENERATED_AT}}', validator.escape(new Date(payload.generated_at).toLocaleString()));
     html = html.replace('{{SUMMARY_CARDS}}', renderSummaryCards(payload.summary));
-    html = html.replace('{{INSTALLATION_ROWS}}', renderInstallationRows(installations));
+    html = html.replace('{{INSTALLATION_ROWS}}', renderInstallationRows(payload.installations));
 
     res.setHeader('Content-Type', 'text/html');
     res.send(html);
@@ -463,7 +460,7 @@ app.head('/health', (req, res) => {
   res.status(200).end();
 });
 
-app.post('/test-store', async (req, res) => {
+app.post('/test-store', requireAdminAccess, async (req, res) => {
   console.log('Invoking testStorePagesUrl with payload:', req.body);
   try {
     const { repoName, pagesUrl, customDomain } = req.body;
@@ -476,7 +473,7 @@ app.post('/test-store', async (req, res) => {
   }
 });
 
-app.post('/test-remove', async (req, res) => {
+app.post('/test-remove', requireAdminAccess, async (req, res) => {
   console.log('Invoking testRemovePagesUrl with payload:', req.body);
   try {
     const { repoName } = req.body;

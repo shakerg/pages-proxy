@@ -509,7 +509,7 @@ async function fetchCnameFile(repoName, installationId) {
 async function fetchExistingDatabaseRecord(repoName) {
   return new Promise((resolve, reject) => {
     const db = require('./database');
-    const sqlite3 = require('sqlite3').verbose();
+    const sqlite3 = require('./utils/sqlite');
     const dbPath = process.env.DB_PATH || 'pages.db';
     console.log(`Using database path in fetchExistingDatabaseRecord: ${dbPath}`);
     

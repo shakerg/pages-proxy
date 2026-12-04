@@ -106,7 +106,8 @@ The easiest way to use Pages Proxy is to install it directly from the GitHub Mar
 2. Click **"Install it for free"**
 3. Select the organization or account where you want to use it
 4. Grant access to the repositories that use GitHub Pages
-5. After installation, GitHub will redirect you to the setup page
+5. After installation, GitHub redirects you to the setup entry point. Request a
+   single-use setup link from the service operator before entering credentials.
 
 The GitHub App's **Setup URL** must be configured as:
 
@@ -120,7 +121,9 @@ redirects the user to the corresponding `/setup` page.
 
 #### Step 2: Configure Cloudflare Credentials
 
-You'll be redirected to a secure setup page where you enter your Cloudflare credentials:
+Open the operator-issued setup link to enter your Cloudflare credentials.
+Links expire after 15 minutes, authorize only the specified installation, and
+can save configuration once. An installation ID alone never authorizes setup.
 
 1. **Cloudflare Zone ID** - Find this in your Cloudflare dashboard → Select your domain → Overview (right sidebar)
    - [How to find Zone ID](https://developers.cloudflare.com/fundamentals/setup/find-account-and-zone-ids/)
@@ -133,7 +136,8 @@ You'll be redirected to a secure setup page where you enter your Cloudflare cred
 
 4. Click **"Save Configuration"**
 
-Your credentials are encrypted with AES-256-GCM before storage. You can update them anytime by revisiting the setup page.
+Your credentials are encrypted with AES-256-GCM before storage. To update them,
+request a new setup link. Credentials are verified server-side on every save.
 
 > **Security Note**: This service stores your Cloudflare credentials encrypted on our servers. By proceeding, you agree to our [Terms of Service](https://github.com/shakerg/pages-proxy/blob/main/TERMS_OF_SERVICE.md) and [Privacy Policy](https://github.com/shakerg/pages-proxy/blob/main/PRIVACY_POLICY.md). The service is provided AS-IS with no warranty or SLA.
 
@@ -147,7 +151,8 @@ Once configured:
 4. Wait 1-5 minutes for DNS propagation
 5. Your Pages site is live at your custom domain!
 
-**To update your Cloudflare credentials later**: Reinstall the app or contact support for the setup URL.
+**To update your Cloudflare credentials later**: Contact the operator for a new
+setup link; reinstalling the app alone does not authorize credential changes.
 
 **To remove DNS records**: Simply remove the custom domain in GitHub Pages settings, and the app automatically deletes the Cloudflare record.
 
@@ -159,7 +164,7 @@ If you prefer to run your own instance (for example, to customize behavior or ru
 
 #### Prerequisites
 
-- Node.js 20 or 22+
+- Node.js 24+ (the Docker image uses Node.js 24 LTS)
 - Docker (optional, for containerized deployment)
 - Kubernetes/OpenShift cluster (optional, for production deployment)
 - GitHub App credentials (App ID, Installation ID, Private Key, Webhook Secret)
@@ -185,6 +190,13 @@ npm start
 
 The server listens on `PORT` (default 3000).
 
+SQLite uses Node.js's bundled `node:sqlite` through a callback compatibility
+layer, preserving the existing database schema without native npm build tools
+or archive dependencies. Database statements run synchronously, so large database
+operations can briefly block request handling.
+After changing dependencies, commit the regenerated `package-lock.json`, then
+run `npm ci`, `npm audit`, and `npm test`.
+
 ---
 
 ## Self-Hosting Configuration
@@ -200,6 +212,10 @@ DB_PATH=pages.db
 # Optional comma-separated proxy IP/CIDR allowlist. Leave unset when Express is
 # directly exposed. Example: TRUSTED_PROXIES=192.0.2.10/32,198.51.100.0/24
 TRUSTED_PROXIES=
+
+# Required for administrative writes and issuing setup links. Generate with:
+# openssl rand -hex 32
+ADMIN_API_KEY=<random_operator_only_key>
 
 # Encryption key for storing Cloudflare credentials (generate with: openssl rand -base64 48)
 ENCRYPTION_KEY=<your_secure_64_character_encryption_key>
@@ -336,19 +352,44 @@ Expected responses:
 
 ### Test Database Operations
 
-Test endpoints for database operations without Cloudflare API calls:
+These administrative endpoints fail closed when `ADMIN_API_KEY` is unset.
+Writes accept the key only in the `x-admin-api-key` header, never in the URL.
+Test database operations without Cloudflare API calls:
 
 ```bash
 # Store a custom domain
 curl -X POST http://localhost:3000/test-store \
+  -H "x-admin-api-key: $ADMIN_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"repoName":"org/repo","pagesUrl":"https://org.github.io/repo","customDomain":"example.com"}'
 
 # Remove a custom domain
 curl -X POST http://localhost:3000/test-remove \
+  -H "x-admin-api-key: $ADMIN_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"repoName":"org/repo"}'
 ```
+
+### Issue a Customer Setup Link
+
+After verifying the customer's authority over the installation through a trusted
+channel, the operator can issue a link for an active, webhook-tracked installation:
+
+```bash
+curl -X POST https://your-domain.com/admin/setup-links \
+  -H "x-admin-api-key: $ADMIN_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"installation_id":123456}'
+```
+
+Deliver the returned `setup_url` (prefixed with your HTTPS service origin) securely
+to that installation's owner. Never share the administrator key with customers.
+Setup tokens are random, installation-bound, stored only as hashes, and valid for
+15 minutes. A successful authorization is consumed atomically before saving;
+if storage subsequently fails, issue a new link. Links survive process restarts
+and cannot be replayed across replicas using the same database.
+Configure ingress/access logging to redact `setup_token` query values and setup
+request bodies; the setup pages send `no-store` and `no-referrer` headers.
 
 ---
 
@@ -358,11 +399,17 @@ curl -X POST http://localhost:3000/test-remove \
 - **POST** `/webhook` - Receives GitHub webhook events (requires valid signature)
 
 ### Test Endpoints (DB-only, no Cloudflare calls)
-- **POST** `/test-store` - Store Pages URL and custom domain in database
-- **POST** `/test-remove` - Remove Pages URL from database
+- **POST** `/test-store` - Store Pages URL and custom domain (admin header required)
+- **POST** `/test-remove` - Remove Pages URL (admin header required)
+
+### Customer Setup
+- **POST** `/admin/setup-links` - Issue a short-lived setup link (admin header required)
+- **GET** `/setup` - Open an installation-bound setup link
+- **POST** `/setup/test` - Test credentials (valid setup token required)
+- **POST** `/setup/complete` - Verify and save credentials (consumes the setup token)
 
 ### Manual Operations
-- **POST** `/update-cname` - Manually create/update Cloudflare CNAME record
+- **POST** `/update-cname` - Manually create/update Cloudflare CNAME record (admin header required)
 
 ---
 

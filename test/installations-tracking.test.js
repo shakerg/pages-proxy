@@ -4,13 +4,33 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const sqlite3 = require('sqlite3').verbose();
+const sqlite3 = require('../utils/sqlite');
 
 process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef';
 process.env.DB_PATH = path.join(os.tmpdir(), `pages-proxy-installations-${process.pid}-${Date.now()}.db`);
 process.env.TRUSTED_PROXIES = '192.0.2.10/32,198.51.100.20/32';
 process.env.GITHUB_WEBHOOK_SECRET = 'test-webhook-secret';
 process.env.ADMIN_API_KEY = 'test-admin-api-key';
+
+const legacyDb = new sqlite3.Database(process.env.DB_PATH);
+legacyDb.exec(`
+  CREATE TABLE installations (
+    installation_id INTEGER PRIMARY KEY,
+    cloudflare_zone_id TEXT,
+    cloudflare_api_token TEXT,
+    cloudflare_email TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE tokens (token TEXT);
+  INSERT INTO tokens VALUES ('legacy-token-to-remove');
+`);
+legacyDb.run('INSERT INTO installations (installation_id, cloudflare_zone_id, cloudflare_api_token) VALUES (?, ?, ?)', [
+  499999,
+  '4c18a91971a6076b06ffdd7f469d829c',
+  require('../utils/encryption').encrypt('legacy-cloudflare-token')
+]);
+legacyDb.close();
 
 const database = require('../database');
 const request = require('supertest');
@@ -77,7 +97,7 @@ test('allows authenticated admin requests to reach CNAME update handling', async
   assert.match(response.text, /No configuration found for installation 599999/);
 });
 
-test('renders setup after following the installation callback redirect', async () => {
+test('rejects unauthenticated setup without creating an installation record', async () => {
   const response = await request(app)
     .get('/setup')
     .query({
@@ -85,8 +105,173 @@ test('renders setup after following the installation callback redirect', async (
       setup_action: 'install'
     });
 
+  assert.equal(response.status, 403);
+  assert.equal(await database.getInstallationRecord(500000), null);
+});
+
+async function issueSetupLink(installationId) {
+  await database.upsertInstallationRecord({ installation_id: installationId });
+  const response = await request(app)
+    .post('/admin/setup-links')
+    .set('x-admin-api-key', process.env.ADMIN_API_KEY)
+    .send({ installation_id: installationId });
+  assert.equal(response.status, 201);
+  return new URL(response.body.setup_url, 'https://pages.example');
+}
+
+test('renders setup only with an operator-issued, installation-bound link', async () => {
+  const url = await issueSetupLink(500010);
+  const response = await request(app).get(url.pathname + url.search);
   assert.equal(response.status, 200);
-  assert.match(response.text, /name="installation_id" value="500000"/);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.equal(response.headers['referrer-policy'], 'no-referrer');
+  assert.match(response.text, /name="installation_id" value="500010"/);
+  assert.ok(response.text.includes(`name="setup_token" value="${url.searchParams.get('setup_token')}"`));
+  assert.equal((await database.getInstallationRecord(500010)).config_status, 'setup_viewed');
+});
+
+test('rejects anonymous, mismatched, expired and forged setup submissions without writes', async () => {
+  const url = await issueSetupLink(500011);
+  const validToken = url.searchParams.get('setup_token');
+  const expiredToken = 'a'.repeat(64);
+  await database.createSetupLink(
+    crypto.createHash('sha256').update(expiredToken).digest('hex'),
+    500011,
+    Date.now() - 1000
+  );
+  const inputs = [
+    { installation_id: '500011' },
+    { installation_id: '500012', setup_token: validToken },
+    { installation_id: '500011', setup_token: expiredToken },
+    { installation_id: '500011', setup_token: 'b'.repeat(64) }
+  ];
+  for (const input of inputs) {
+    for (const endpoint of ['/setup/complete', '/setup/test']) {
+      const response = await request(app).post(endpoint).send({
+        ...input, zone_id: '4c18a91971a6076b06ffdd7f469d829c', api_token: 't'.repeat(40)
+      });
+      assert.equal(response.status, 403);
+    }
+  }
+  assert.equal(await database.getInstallationConfig(500011), null);
+  assert.equal(await database.getInstallationRecord(500012), null);
+});
+
+test('validates credentials on save, consumes setup links once and preserves encrypted storage', async (t) => {
+  const url = await issueSetupLink(500013);
+  assert.equal((await request(app).get(url.pathname + url.search)).status, 200);
+  const input = {
+    installation_id: '500013',
+    setup_token: url.searchParams.get('setup_token'),
+    zone_id: '4c18a91971a6076b06ffdd7f469d829c',
+    api_token: 's'.repeat(40)
+  };
+  const invalid = await request(app).post('/setup/test').send({ ...input, zone_id: '../not-a-zone' });
+  assert.equal(invalid.status, 400);
+  assert.equal(await database.getInstallationConfig(500013), null);
+
+  let credentialsAccepted = false;
+  const fetchMock = t.mock.method(global, 'fetch', async (url) => ({
+    ok: credentialsAccepted,
+    json: async () => ({
+      success: credentialsAccepted,
+      result: url.endsWith('/verify') ? { status: 'active' } : { name: 'example.com' }
+    })
+  }));
+  const rejected = await request(app).post('/setup/complete').send(input);
+  assert.equal(rejected.status, 400);
+  assert.equal(await database.getInstallationConfig(500013), null);
+  credentialsAccepted = true;
+  // Both requests can pass initial authorization, but only one may consume it.
+  const responses = await Promise.all([
+    request(app).post('/setup/complete').send(input),
+    request(app).post('/setup/complete').send(input)
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 403]);
+  assert.ok(fetchMock.mock.callCount() >= 3);
+  const replay = await request(app).post('/setup/complete').send(input);
+  assert.equal(replay.status, 403);
+  const config = await database.getInstallationConfig(500013);
+  assert.equal(config.cloudflare_api_token, input.api_token);
+  const diskDb = new sqlite3.Database(process.env.DB_PATH, sqlite3.OPEN_READONLY);
+  await new Promise((resolve, reject) => {
+    diskDb.get('SELECT cloudflare_api_token FROM installations WHERE installation_id = 500013', (error, row) => {
+      diskDb.close();
+      if (error) return reject(error);
+      assert.notEqual(row.cloudflare_api_token, input.api_token);
+      resolve();
+    });
+  });
+});
+
+test('requires header-only administrator access for diagnostic writes and issuing setup links', async () => {
+  for (const endpoint of ['/test-store', '/test-remove', '/admin/setup-links', '/update-cname']) {
+    for (const key of [undefined, 'wrong-key']) {
+      let req = request(app).post(endpoint).send({ installation_id: 500014, repoName: 'security/untouched' });
+      if (key) req = req.set('x-admin-api-key', key);
+      assert.equal((await req).status, 401);
+    }
+    const queryAuth = await request(app).post(endpoint)
+      .query({ key: process.env.ADMIN_API_KEY }).send({});
+    assert.equal(queryAuth.status, 401);
+  }
+  assert.equal(await database.getInstallationRecord(500014), null);
+  const key = process.env.ADMIN_API_KEY;
+  delete process.env.ADMIN_API_KEY;
+  try {
+    assert.equal((await request(app).post('/test-store').set('x-admin-api-key', key).send({})).status, 404);
+  } finally {
+    process.env.ADMIN_API_KEY = key;
+  }
+});
+
+test('preserves authenticated repository diagnostic writes and reads across database connections', async () => {
+  const repoName = 'security/sqlite-migration';
+  const store = await request(app).post('/test-store')
+    .set('x-admin-api-key', process.env.ADMIN_API_KEY)
+    .send({ repoName, pagesUrl: 'https://security.github.io/sqlite-migration', customDomain: 'example.com' });
+  assert.equal(store.status, 200);
+  const diskDb = new sqlite3.Database(process.env.DB_PATH, sqlite3.OPEN_READONLY);
+  await new Promise((resolve, reject) => {
+    diskDb.get('SELECT * FROM pages_urls WHERE repo_name = ?', [repoName], (error, row) => {
+      diskDb.close();
+      if (error) return reject(error);
+      assert.equal(row.custom_domain, 'example.com');
+      resolve();
+    });
+  });
+  const remove = await request(app).post('/test-remove')
+    .set('x-admin-api-key', process.env.ADMIN_API_KEY).send({ repoName });
+  assert.equal(remove.status, 200);
+});
+
+test('preserves SQLite rollback, callback errors and change counts', async () => {
+  const db = new sqlite3.Database(':memory:');
+  db.exec('CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT); BEGIN;');
+  db.run('INSERT INTO records VALUES (?, ?)', [1, 'rolled back']);
+  db.exec('ROLLBACK');
+  const row = await new Promise((resolve, reject) => {
+    db.get('SELECT * FROM records WHERE id = ?', [1], (error, result) => error ? reject(error) : resolve(result));
+  });
+  assert.equal(row, undefined);
+  await new Promise((resolve, reject) => {
+    db.run('INSERT INTO records VALUES (?, ?)', [2, 'retained'], function(error) {
+      if (error) return reject(error);
+      assert.equal(this.changes, 1);
+      assert.equal(this.lastID, 2);
+      resolve();
+    });
+  });
+  await assert.rejects(new Promise((resolve, reject) => {
+    db.run('INSERT INTO records VALUES (?, ?)', [2, 'duplicate'], (error) => error ? reject(error) : resolve());
+  }), /UNIQUE constraint/);
+  db.close();
+});
+
+test('preserves encrypted credentials when opening a legacy SQLite database', async () => {
+  const config = await database.getInstallationConfig(499999);
+  assert.equal(config.cloudflare_zone_id, '4c18a91971a6076b06ffdd7f469d829c');
+  assert.equal(config.cloudflare_api_token, 'legacy-cloudflare-token');
 });
 
 test('tracks installation lifecycle before configuration is saved', async () => {
@@ -121,6 +306,7 @@ test('marks setup page visits without treating the installation as configured', 
 
 test('removes local installation data when GitHub sends an uninstall webhook', async () => {
   const installationId = 500004;
+  const setupLink = await issueSetupLink(installationId);
   await database.storeInstallationConfig(
     installationId,
     '4c18a91971a6076b06ffdd7f469d829c',
@@ -150,6 +336,10 @@ test('removes local installation data when GitHub sends an uninstall webhook', a
   assert.equal(response.status, 200);
   assert.equal(await database.getInstallationRecord(installationId), null);
   assert.equal(await database.getInstallationConfig(installationId), null);
+  assert.equal(await database.getSetupLink(
+    crypto.createHash('sha256').update(setupLink.searchParams.get('setup_token')).digest('hex'),
+    installationId
+  ), null);
 });
 
 test('removes the legacy plaintext GitHub token table', async () => {

@@ -1,14 +1,11 @@
-FROM node:20
-
-RUN apt-get update && apt-get install -y sqlite3 build-essential python3
+FROM node:24
 
 RUN mkdir -p /usr/src/app
 WORKDIR /usr/src/app
 
 COPY package*.json ./
 
-RUN npm install --omit=dev && \
-    npm rebuild sqlite3
+RUN npm ci --omit=dev
 
 COPY . .
 

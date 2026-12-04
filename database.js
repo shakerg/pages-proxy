@@ -1,4 +1,4 @@
-const sqlite3 = require('sqlite3').verbose();
+const sqlite3 = require('./utils/sqlite');
 const { sanitizeString, isValidRepoName, isValidUrl, isValidDomain } = require('./utils/sanitize');
 const { encrypt, decrypt, isEncrypted } = require('./utils/encryption');
 const cloudflare = require('./cloudflare');
@@ -226,7 +226,7 @@ async function persistInstallationRecord(row) {
   ];
 
   await runWithParams(
-    `INSERT OR REPLACE INTO installations (
+    `INSERT INTO installations (
       installation_id,
       cloudflare_zone_id,
       cloudflare_api_token,
@@ -246,7 +246,25 @@ async function persistInstallationRecord(row) {
       last_setup_viewed_at,
       last_webhook_at,
       deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(installation_id) DO UPDATE SET
+      cloudflare_zone_id = excluded.cloudflare_zone_id,
+      cloudflare_api_token = excluded.cloudflare_api_token,
+      cloudflare_email = excluded.cloudflare_email,
+      updated_at = excluded.updated_at,
+      account_login = excluded.account_login,
+      account_type = excluded.account_type,
+      target_type = excluded.target_type,
+      repository_selection = excluded.repository_selection,
+      github_created_at = excluded.github_created_at,
+      github_updated_at = excluded.github_updated_at,
+      suspended_at = excluded.suspended_at,
+      config_status = excluded.config_status,
+      lifecycle_status = excluded.lifecycle_status,
+      setup_completed_at = excluded.setup_completed_at,
+      last_setup_viewed_at = excluded.last_setup_viewed_at,
+      last_webhook_at = excluded.last_webhook_at,
+      deleted_at = excluded.deleted_at`,
     values
   );
 }
@@ -324,6 +342,12 @@ db.serialize(() => {
     cloudflare_email TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+
+  db.run(`CREATE TABLE IF NOT EXISTS setup_links (
+    token_hash TEXT PRIMARY KEY,
+    installation_id INTEGER NOT NULL REFERENCES installations(installation_id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
   )`);
 
   installationsSchemaReady = ensureInstallationsSchema().catch((error) => {
@@ -972,7 +996,37 @@ function updateInstallationConfig(installationId, updates) {
   });
 }
 
+async function createSetupLink(tokenHash, installationId, expiresAt) {
+  await installationsSchemaReady;
+  await runWithParams('DELETE FROM setup_links WHERE expires_at <= ?', [Date.now()]);
+  await runWithParams(
+    'INSERT INTO setup_links (token_hash, installation_id, expires_at) VALUES (?, ?, ?)',
+    [tokenHash, installationId, expiresAt]
+  );
+}
+
+async function getSetupLink(tokenHash, installationId) {
+  await installationsSchemaReady;
+  return getSingleRow(
+    `SELECT installation_id FROM setup_links
+     WHERE token_hash = ? AND installation_id = ? AND expires_at > ?`,
+    [tokenHash, installationId, Date.now()]
+  );
+}
+
+async function consumeSetupLink(tokenHash, installationId) {
+  await installationsSchemaReady;
+  const result = await runWithParams(
+    'DELETE FROM setup_links WHERE token_hash = ? AND installation_id = ? AND expires_at > ?',
+    [tokenHash, installationId, Date.now()]
+  );
+  return result.changes === 1;
+}
+
 module.exports = { 
+  createSetupLink,
+  getSetupLink,
+  consumeSetupLink,
   storePagesUrl, 
   removePagesUrl, 
   getCloudflareRecordId, 
